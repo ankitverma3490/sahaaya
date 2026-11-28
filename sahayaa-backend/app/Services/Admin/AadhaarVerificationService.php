@@ -148,8 +148,8 @@ class AadhaarVerificationService
                     ->post("{$this->sandboxBaseUrl}/kyc/aadhaar/okyc/otp", [
                         '@entity' => 'in.co.sandbox.kyc.aadhaar.okyc.otp.request',
                         'aadhaar_number' => (string) $aadhaarNumber,
-                        'consent' => 'Y',
-                        'reason' => 'For KYC verification'
+                        'consent' => 'y',
+                        'reason' => 'For KYC'
                     ]);
 
                 $data = $response->json();
