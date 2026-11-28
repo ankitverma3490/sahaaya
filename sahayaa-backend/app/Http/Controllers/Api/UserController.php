@@ -3327,6 +3327,176 @@ public function appointmentList(Request $request)
 }
 
 
+public function sendStaffMobileOtp(Request $request)
+{
+    try {
+        $authUser = Auth::guard('api')->user();
+
+        $cleanPhone = preg_replace('/\D/', '', (string) ($request->phone_number ?? $request->mobile_number ?? ''));
+        if (strlen($cleanPhone) > 10 && str_starts_with($cleanPhone, '91')) {
+            $cleanPhone = substr($cleanPhone, 2);
+        } elseif (strlen($cleanPhone) > 10) {
+            $cleanPhone = substr($cleanPhone, -10);
+        }
+
+        if (strlen($cleanPhone) !== 10) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Please enter a valid 10-digit mobile number.',
+            ], 422);
+        }
+
+        $authPhone = preg_replace('/\D/', '', (string) ($authUser->phone_number ?? ''));
+        if (strlen($authPhone) > 10) {
+            $authPhone = substr($authPhone, -10);
+        }
+        if ($authPhone && $authPhone === $cleanPhone) {
+            return response()->json([
+                'status' => false,
+                'message' => 'You cannot add yourself as a staff member using your own mobile number.',
+            ], 400);
+        }
+
+        $existingUser = User::where('phone_number', $cleanPhone)->where('is_deleted', 0)->first()
+            ?? User::withTrashed()->where('phone_number', $cleanPhone)->first();
+
+        if ($existingUser && !in_array((int) $existingUser->user_role_id, [0, 2], true)) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This mobile number is already registered with a non-staff account.',
+            ], 409);
+        }
+
+        $targetUser = null;
+        if ($request->filled('user_id') && (int) $request->user_id !== (int) ($authUser->id ?? 0)) {
+            $targetUser = User::withTrashed()->find((int) $request->user_id);
+        }
+        if (!$targetUser && $existingUser) {
+            $targetUser = $existingUser;
+            if ($targetUser->trashed()) {
+                $targetUser->restore();
+            }
+        }
+        if (!$targetUser) {
+            $targetUser = new User();
+            $targetUser->name = 'Staff Member';
+            $targetUser->is_staff_added = 1;
+            $targetUser->step = 4;
+            $targetUser->user_role_id = 2;
+        }
+
+        $otp = rand(100000, 999999);
+        $countryCode = $request->input('country_code', '+91');
+        $cleanCountryCode = preg_replace('/\D/', '', (string) $countryCode) ?: '91';
+
+        $targetUser->phone_number = $cleanPhone;
+        $targetUser->phone_number_country_code = '+' . $cleanCountryCode;
+        $targetUser->phone_number_prefix = '+' . $cleanCountryCode;
+        $targetUser->verification_code = (string) $otp;
+        $targetUser->verification_code_sent_time = now();
+        $targetUser->save();
+
+        $toNumber = $cleanCountryCode . $cleanPhone;
+        $smsResult = $this->sendOtp($toNumber, $otp);
+        if (empty($smsResult['success'])) {
+            \Log::warning('Staff mobile OTP SMS failed', ['number' => $toNumber, 'result' => $smsResult]);
+        }
+        $this->sendWhatsAppOtp($cleanPhone, $otp);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'OTP sent to staff mobile number',
+            'data' => [
+                'user_id' => $targetUser->id,
+                'phone_number' => $targetUser->phone_number,
+                'user' => $targetUser->fresh(),
+            ],
+        ], 200);
+    } catch (\Exception $e) {
+        \Log::error('sendStaffMobileOtp error: ' . $e->getMessage());
+        return response()->json([
+            'status' => false,
+            'message' => 'Failed to send OTP. Please try again.',
+        ], 500);
+    }
+}
+
+public function verifyStaffMobileOtp(Request $request)
+{
+    try {
+        $request->validate([
+            'otp' => 'required|digits:6',
+        ]);
+
+        $cleanPhone = preg_replace('/\D/', '', (string) ($request->phone_number ?? $request->mobile_number ?? ''));
+        if (strlen($cleanPhone) > 10) {
+            $cleanPhone = substr($cleanPhone, -10);
+        }
+
+        $user = null;
+        if ($request->filled('user_id')) {
+            $user = User::withTrashed()->find((int) $request->user_id);
+        }
+        if (!$user && $cleanPhone !== '') {
+            $user = User::withTrashed()->where('phone_number', $cleanPhone)->first();
+        }
+
+        if (!$user) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Staff record not found. Please resend OTP.',
+            ], 404);
+        }
+
+        if ((string) $user->verification_code !== (string) $request->otp) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Invalid OTP. Please try again.',
+            ], 400);
+        }
+
+        if (!empty($user->verification_code_sent_time)) {
+            $expired = Carbon::parse($user->verification_code_sent_time)->diffInMinutes(now()) >= self::OTP_VALID_MINUTES;
+            if ($expired) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'OTP has expired. Please resend OTP.',
+                ], 400);
+            }
+        }
+
+        $user->verification_code = null;
+        $user->verification_code_sent_time = null;
+        if ($user->trashed()) {
+            $user->restore();
+        }
+        $user->save();
+
+        $freshUser = $user->fresh(['addresses', 'userWorkInfo', 'kycInformation']);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Mobile number verified successfully',
+            'phone_number' => $freshUser->phone_number,
+            'data' => [
+                'user' => $freshUser,
+                'phone_number' => $freshUser->phone_number,
+            ],
+        ], 200);
+    } catch (\Illuminate\Validation\ValidationException $e) {
+        return response()->json([
+            'status' => false,
+            'message' => collect($e->errors())->flatten()->first() ?? 'Validation failed',
+        ], 422);
+    } catch (\Exception $e) {
+        \Log::error('verifyStaffMobileOtp error: ' . $e->getMessage());
+        return response()->json([
+            'status' => false,
+            'message' => 'Failed to verify OTP. Please try again.',
+        ], 500);
+    }
+}
+
 public function saveAadharAndSendOtp(Request $request)
 {
     try {
@@ -4712,7 +4882,7 @@ public function memberList(Request $request)
 //                 'dob' => $request->dob,
                 
 //                 // Aadhar information
-//                 'aadhar_number' => $request->aadhar_number,
+//                 'aadhar_number' => !empty($request->aadhar_number) ? $request->aadhar_number : null,
                 
 //                 // Work information
                 
@@ -5004,36 +5174,13 @@ public function addStaff(Request $request)
             $existingByUserId = User::withTrashed()->find((int) $request->user_id);
         }
 
-        // ── SECURITY: Aadhaar OTP verification is MANDATORY ──────────────────
-        // Staff can ONLY be added after Aadhaar OTP has been verified.
-        // This prevents owners from adding staff without the staff's knowledge.
+        // ── Aadhaar check (optional when added via Mobile OTP) ────────────────
+        $existingByAadhar = null;
         if (!empty($request->aadhar_number)) {
-            // Prefer ACTIVE (non-deleted) user. withTrashed() only as fallback for re-hire.
-            // Normalized match so "1234 5678 9012" and "123456789012" hit the same row.
             $activeByAadhar   = User::whereRaw("REPLACE(aadhar_number, ' ', '') = ?", [$request->aadhar_number])->first()
                 ?? User::where('aadhar_number', $request->aadhar_number)->first();
             $existingByAadhar = $activeByAadhar ?? User::withTrashed()->whereRaw("REPLACE(aadhar_number, ' ', '') = ?", [$request->aadhar_number])->first()
                 ?? User::withTrashed()->where('aadhar_number', $request->aadhar_number)->first();
-            $verifyUser       = $activeByAadhar ?? $existingByAadhar;
-
-            // OTP check: skip if this is a job-application flow (employer is approving
-            // an already-registered staff member — they verified identity when applying).
-            // Only block if the found user has NEVER verified their Aadhaar AND there is
-            // no job_id linking this to an application (i.e., direct manual add by employer).
-            $isJobApplicationFlow = !empty($request->job_id) || !empty($request->application_user_id);
-            if ($verifyUser && !$verifyUser->aadhar__verify && !$isJobApplicationFlow) {
-                DB::rollBack();
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Aadhaar OTP verification is required before adding staff. Please complete the OTP verification process first.',
-                ], 403);
-            }
-        } else {
-            DB::rollBack();
-            return response()->json([
-                'status'  => false,
-                'message' => 'Aadhaar number is required to add staff.',
-            ], 422);
         }
         // ────────────────────────────────────────────────────────────────────
 
@@ -5109,8 +5256,8 @@ public function addStaff(Request $request)
             'working_days' => 'nullable|array',
             'preferred_work_location' => 'nullable|string|max:255',
             'languages_spoken' => 'nullable',
-            // Aadhar details — one human = one row (blocks duplicate staff)
-            'aadhar_number' => 'required|string|digits:12|unique:users,aadhar_number',
+            // Aadhar details — optional when owner adds staff via mobile OTP
+            'aadhar_number' => 'nullable|string|digits:12|unique:users,aadhar_number',
             // Document files (optional)
             'staff_photo' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:10240',
             'aadhar_front' => 'nullable|file|mimes:jpeg,png,jpg,pdf|max:10240',
@@ -5249,7 +5396,7 @@ public function addStaff(Request $request)
                 'password' => Hash::make('temp_password_123'),
                 'gender' => $request->gender,
                 'dob' => $request->dob,
-                'aadhar_number' => $request->aadhar_number,
+                'aadhar_number' => !empty($request->aadhar_number) ? $request->aadhar_number : null,
                 'image' => $staffPhotoPath,
                 'aadhar_front' => $aadharFrontPath,
                 'aadhar_back' => $aadharBackPath,

@@ -971,6 +971,8 @@ Route::group(['middleware' => 'auth:api'], function() {
     Route::post('/applications/{id}/status', [JobApplicationController::class, 'updateApplicationStatus']);
     Route::get('/jobs', [JobController::class, 'index']);
     Route::prefix('staff')->group(function () {
+        Route::post('/send-mobile-otp', [UserController::class, 'sendStaffMobileOtp']);
+        Route::post('/verify-mobile-otp', [UserController::class, 'verifyStaffMobileOtp']);
         Route::post('/add', [UserController::class, 'addStaff']);
         Route::get('/list', [UserController::class, 'getStaffList']);
         Route::get('/available/{id}', [UserController::class, 'getAvailableStaffDetails']);
