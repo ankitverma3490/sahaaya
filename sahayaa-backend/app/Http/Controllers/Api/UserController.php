@@ -3497,6 +3497,114 @@ public function verifyStaffMobileOtp(Request $request)
     }
 }
 
+public function initDigiLocker(Request $request)
+{
+    try {
+        $authUser = Auth::guard('api')->user();
+        $user = ($request->filled('user_id') ? User::find($request->user_id) : null) ?? $authUser;
+        if (!$user) {
+            return response()->json(['status' => false, 'message' => 'User not found'], 404);
+        }
+
+        $redirectUrl = rtrim(config('app.url', 'https://sahayaa-backend-production.up.railway.app'), '/') . '/api/aadhar/digilocker/callback';
+        $aadhaarService = new \App\Services\Admin\AadhaarVerificationService();
+        $result = $aadhaarService->initDigiLockerSession($redirectUrl);
+
+        if (!$result['success']) {
+            return response()->json([
+                'status' => false,
+                'message' => $result['message'] ?? 'Failed to start DigiLocker verification',
+            ], 400);
+        }
+
+        $user->aadhar_reference_id = $result['session_id'];
+        $user->save();
+
+        return response()->json([
+            'status' => true,
+            'message' => 'DigiLocker session initialized',
+            'session_id' => $result['session_id'],
+            'authorization_url' => $result['authorization_url'],
+            'redirect_url' => $redirectUrl,
+        ], 200);
+    } catch (\Exception $e) {
+        \Log::error('initDigiLocker error: ' . $e->getMessage());
+        return response()->json([
+            'status' => false,
+            'message' => 'Failed to initialize DigiLocker',
+        ], 500);
+    }
+}
+
+public function verifyDigiLocker(Request $request)
+{
+    try {
+        $authUser = Auth::guard('api')->user();
+        $user = ($request->filled('user_id') ? User::find($request->user_id) : null) ?? $authUser;
+        if (!$user) {
+            return response()->json(['status' => false, 'message' => 'User not found'], 404);
+        }
+
+        $sessionId = $request->input('session_id') ?: $user->aadhar_reference_id;
+        if (!$sessionId) {
+            return response()->json(['status' => false, 'message' => 'DigiLocker session not found'], 400);
+        }
+
+        $aadhaarService = new \App\Services\Admin\AadhaarVerificationService();
+        $statusRes = $aadhaarService->getDigiLockerSessionStatus($sessionId);
+        if (!$statusRes['success']) {
+            return response()->json([
+                'status' => false,
+                'message' => $statusRes['message'] ?? 'Could not check DigiLocker status',
+            ], 400);
+        }
+
+        $statusVal = $statusRes['session_status'] ?? '';
+        if (!in_array($statusVal, ['succeeded', 'authenticated', 'completed', 'success'], true)) {
+            return response()->json([
+                'status' => false,
+                'message' => 'DigiLocker verification not completed yet (status: ' . ($statusVal ?: 'pending') . ')',
+            ], 400);
+        }
+
+        $docRes = $aadhaarService->fetchDigiLockerAadhaar($sessionId);
+        if (!$docRes['success']) {
+            return response()->json([
+                'status' => false,
+                'message' => $docRes['message'] ?? 'Failed to fetch Aadhaar details from DigiLocker',
+            ], 400);
+        }
+
+        $aadhaarData = $docRes['aadhaar_data'] ?? [];
+        $updatePayload = [
+            'aadhar__verify' => 1,
+            'aadhar__verify_at' => now(),
+            'aadhar_reference_id' => null,
+            'aadhar_name' => $aadhaarData['name'] ?? $user->aadhar_name,
+            'aadhar_dob' => $aadhaarData['dob'] ?? $user->aadhar_dob,
+            'aadhar_gender' => $aadhaarData['gender'] ?? $user->aadhar_gender,
+            'aadhar_address' => $aadhaarData['address'] ?? $user->aadhar_address,
+        ];
+        if (!empty($aadhaarData['aadhaar_number'])) {
+            $updatePayload['aadhar_number'] = $aadhaarData['aadhaar_number'];
+        }
+        $user->update($updatePayload);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Aadhaar verified successfully via DigiLocker',
+            'user' => $user->fresh(),
+            'aadhaar_details' => $aadhaarData,
+        ], 200);
+    } catch (\Exception $e) {
+        \Log::error('verifyDigiLocker error: ' . $e->getMessage());
+        return response()->json([
+            'status' => false,
+            'message' => 'Failed to verify DigiLocker Aadhaar',
+        ], 500);
+    }
+}
+
 public function saveAadharAndSendOtp(Request $request)
 {
     try {

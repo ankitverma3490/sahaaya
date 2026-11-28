@@ -710,6 +710,11 @@ Route::get('/category', [UserController::class, 'categoryList']);
 Route::get('/cms-page', [UserController::class, 'getCmsData']);
 
 Route::post('/cms-page-update', [BannerController::class, 'updateBody']);
+Route::get('/aadhar/digilocker/callback', function () {
+    return response('<!DOCTYPE html><html><body style="font-family:sans-serif;text-align:center;padding:40px;"><h2>DigiLocker Verification Complete</h2><p>Returning to Sahayya App...</p></body></html>', 200)
+        ->header('Content-Type', 'text/html');
+});
+
 Route::post('/google', [UserController::class, 'socialLoginCallback']);
 Route::get('housersold/staff/active-today', [SalaryController::class, 'getTodayActiveStaff']);
 
@@ -1007,6 +1012,8 @@ Route::group(['middleware' => 'auth:api'], function() {
     Route::post('/aadhar/verify', [UserController::class, 'aadharVerifyOtp']);
     Route::post('/aadhar/resend-otp', [UserController::class, 'resendAadharOtp']);
     Route::get('/aadhar/status', [UserController::class, 'getAadharStatus']);
+    Route::post('/aadhar/digilocker/init', [UserController::class, 'initDigiLocker']);
+    Route::post('/aadhar/digilocker/verify', [UserController::class, 'verifyDigiLocker']);
     Route::get('/profile', [UserController::class, 'getProfile']);
     Route::post('/profile/update', [UserController::class, 'updateProfile']);
     Route::post('/update/password', [UserController::class, 'resetPassword']);

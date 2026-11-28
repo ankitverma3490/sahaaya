@@ -473,4 +473,213 @@ class AadhaarVerificationService
             }
         }
     }
+
+    /**
+     * Initialize Sandbox DigiLocker session
+     */
+    public function initDigiLockerSession($redirectUrl)
+    {
+        try {
+            $token = $this->getSandboxAccessToken();
+            if (!$token) {
+                return [
+                    'success' => false,
+                    'message' => 'Failed to authenticate with Sandbox DigiLocker service',
+                ];
+            }
+
+            $response = Http::timeout(20)
+                ->withHeaders([
+                    'x-api-key' => $this->sandboxApiKey,
+                    'authorization' => $token,
+                    'x-api-version' => '1.0.0',
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                ])
+                ->post("{$this->sandboxBaseUrl}/kyc/digilocker/sessions/init", [
+                    '@entity' => 'in.co.sandbox.kyc.digilocker.session.request',
+                    'flow' => 'signin',
+                    'redirect_url' => $redirectUrl,
+                    'doc_types' => ['aadhaar'],
+                ]);
+
+            $data = $response->json();
+            Log::info('Sandbox DigiLocker Init Response', [
+                'status' => $response->status(),
+                'response' => $data,
+            ]);
+
+            if ($response->status() === 401) {
+                Cache::forget('sandbox_aadhaar_access_token_' . md5($this->sandboxApiKey));
+                $token = $this->getSandboxAccessToken();
+                if ($token) {
+                    $response = Http::timeout(20)
+                        ->withHeaders([
+                            'x-api-key' => $this->sandboxApiKey,
+                            'authorization' => $token,
+                            'x-api-version' => '1.0.0',
+                            'Content-Type' => 'application/json',
+                            'Accept' => 'application/json',
+                        ])
+                        ->post("{$this->sandboxBaseUrl}/kyc/digilocker/sessions/init", [
+                            '@entity' => 'in.co.sandbox.kyc.digilocker.session.request',
+                            'flow' => 'signin',
+                            'redirect_url' => $redirectUrl,
+                            'doc_types' => ['aadhaar'],
+                        ]);
+                    $data = $response->json();
+                }
+            }
+
+            $sessionId = $data['data']['session_id'] ?? $data['session_id'] ?? null;
+            $authUrl = $data['data']['authorization_url'] ?? $data['authorization_url'] ?? null;
+
+            if ($response->successful() && $sessionId && $authUrl) {
+                return [
+                    'success' => true,
+                    'session_id' => $sessionId,
+                    'authorization_url' => $authUrl,
+                    'data' => $data,
+                ];
+            }
+
+            return [
+                'success' => false,
+                'message' => $data['message'] ?? $data['data']['message'] ?? 'Failed to initialize DigiLocker session',
+                'data' => $data,
+            ];
+        } catch (\Exception $e) {
+            Log::error('DigiLocker Init Exception', ['error' => $e->getMessage()]);
+            return [
+                'success' => false,
+                'message' => 'Failed to initialize DigiLocker session',
+                'error' => $e->getMessage(),
+            ];
+        }
+    }
+
+    /**
+     * Check Sandbox DigiLocker session status
+     */
+    public function getDigiLockerSessionStatus($sessionId)
+    {
+        try {
+            $token = $this->getSandboxAccessToken();
+            if (!$token) {
+                return ['success' => false, 'message' => 'Authentication failed'];
+            }
+
+            $response = Http::timeout(15)
+                ->withHeaders([
+                    'x-api-key' => $this->sandboxApiKey,
+                    'authorization' => $token,
+                    'x-api-version' => '1.0.0',
+                    'Accept' => 'application/json',
+                ])
+                ->get("{$this->sandboxBaseUrl}/kyc/digilocker/sessions/{$sessionId}/status");
+
+            $data = $response->json();
+            Log::info('Sandbox DigiLocker Status Response', [
+                'session_id' => $sessionId,
+                'status' => $response->status(),
+                'response' => $data,
+            ]);
+
+            $sessionStatus = strtolower($data['data']['status'] ?? $data['status'] ?? '');
+            return [
+                'success' => $response->successful(),
+                'session_status' => $sessionStatus,
+                'data' => $data,
+            ];
+        } catch (\Exception $e) {
+            Log::error('DigiLocker Status Exception', ['error' => $e->getMessage()]);
+            return ['success' => false, 'message' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Fetch Aadhaar document from Sandbox DigiLocker session
+     */
+    public function fetchDigiLockerAadhaar($sessionId)
+    {
+        try {
+            $token = $this->getSandboxAccessToken();
+            if (!$token) {
+                return ['success' => false, 'message' => 'Authentication failed'];
+            }
+
+            $response = Http::timeout(20)
+                ->withHeaders([
+                    'x-api-key' => $this->sandboxApiKey,
+                    'authorization' => $token,
+                    'x-api-version' => '1.0.0',
+                    'Accept' => 'application/json',
+                ])
+                ->get("{$this->sandboxBaseUrl}/kyc/digilocker/sessions/{$sessionId}/documents/aadhaar");
+
+            $data = $response->json();
+            Log::info('Sandbox DigiLocker Aadhaar Doc Response', [
+                'session_id' => $sessionId,
+                'status' => $response->status(),
+                'has_data' => !empty($data['data']),
+            ]);
+
+            if ($response->successful() && !empty($data['data'])) {
+                $payload = $data['data'];
+                if (isset($payload['aadhaar']) && is_array($payload['aadhaar'])) {
+                    $payload = $payload['aadhaar'];
+                }
+
+                $address = '';
+                if (!empty($payload['address']) && is_array($payload['address'])) {
+                    $addrParts = array_filter([
+                        $payload['address']['house'] ?? null,
+                        $payload['address']['street'] ?? null,
+                        $payload['address']['landmark'] ?? null,
+                        $payload['address']['loc'] ?? null,
+                        $payload['address']['vtc'] ?? null,
+                        $payload['address']['subdist'] ?? null,
+                        $payload['address']['dist'] ?? null,
+                        $payload['address']['state'] ?? null,
+                        $payload['address']['country'] ?? null,
+                        $payload['address']['pc'] ?? $payload['address']['pincode'] ?? null,
+                    ]);
+                    $address = implode(', ', $addrParts);
+                } else {
+                    $address = $payload['full_address'] ?? $payload['address'] ?? '';
+                }
+
+                $genderRaw = strtolower($payload['gender'] ?? '');
+                $gender = match ($genderRaw) {
+                    'm', 'male' => 'male',
+                    'f', 'female' => 'female',
+                    default => $payload['gender'] ?? null,
+                };
+
+                return [
+                    'success' => true,
+                    'message' => 'Aadhaar verified successfully via DigiLocker',
+                    'aadhaar_data' => [
+                        'name' => $payload['name'] ?? $payload['full_name'] ?? null,
+                        'dob' => $payload['dob'] ?? null,
+                        'gender' => $gender,
+                        'address' => $address,
+                        'photo' => $payload['profile_image'] ?? $payload['photo'] ?? null,
+                        'aadhaar_number' => $payload['masked_aadhaar_number'] ?? $payload['uid'] ?? $payload['aadhaar_number'] ?? null,
+                        'mobile_number' => $payload['mobile_number'] ?? null,
+                    ],
+                    'raw_data' => $data,
+                ];
+            }
+
+            return [
+                'success' => false,
+                'message' => $data['message'] ?? $data['data']['message'] ?? 'Failed to fetch Aadhaar from DigiLocker',
+                'data' => $data,
+            ];
+        } catch (\Exception $e) {
+            Log::error('DigiLocker Fetch Aadhaar Exception', ['error' => $e->getMessage()]);
+            return ['success' => false, 'message' => $e->getMessage()];
+        }
+    }
 }
