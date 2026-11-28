@@ -88,8 +88,8 @@ class AadhaarVerificationService
 
             $data = $response->json();
 
-            if ($response->successful() && !empty($data['data']['access_token'])) {
-                $token = $data['data']['access_token'];
+            $token = $data['access_token'] ?? $data['data']['access_token'] ?? null;
+            if ($response->successful() && !empty($token)) {
                 Cache::put($cacheKey, $token, now()->addHours(20));
                 return $token;
             }
