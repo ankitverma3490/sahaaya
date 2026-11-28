@@ -13,7 +13,7 @@ import SimpleToast from 'react-native-simple-toast';
 import { useDispatch } from 'react-redux';
 import { userDetails as userDetailsAction } from '../../../Redux/action';
 import { POST_FORM_DATA, POST_WITH_TOKEN } from '../../../Backend/Backend';
-import { AADHAR_SAVE, AADHAR_VERFIY, ApplicantsStatus } from '../../../Backend/api_routes';
+import { STAFF_SEND_MOBILE_OTP, STAFF_VERIFY_MOBILE_OTP, ApplicantsStatus } from '../../../Backend/api_routes';
 
 // Helper: returns true if string looks like a base64 data URI (not a URL)
 const isBase64DataUri = val =>
@@ -189,7 +189,14 @@ const buildSafeStaffPayload = (baseUser = {}, verifiedUser = {}, aadhaarDetails 
 const StaffVerifection = ({ navigation, route }) => {
 const dispatch = useDispatch();
 const userData = route?.params?.userData;
-const adharNumber = route?.params?.adharNumber;
+const rawPhoneParam =
+  route?.params?.phoneNumber ||
+  userData?.phone_number ||
+  userData?.mobile_number ||
+  userData?.phone ||
+  '';
+const phoneNumber = String(rawPhoneParam).replace(/\D/g, '').slice(-10);
+const adharNumber = route?.params?.adharNumber || '';
 const otpAlreadySent = route?.params?.otpAlreadySent || false;
 const pendingApproval = route?.params?.pendingApproval || false;
 const applicationId = route?.params?.applicationId || null;
@@ -203,29 +210,28 @@ const job_compensation_type = route?.params?.job_compensation_type || 'monthly';
   const [loading, setLoading] = useState(false);
   const [otpError, setOtpError] = useState('');
   const [resendTimer, setResendTimer] = useState(30);
-  const last4 = adharNumber?.slice(-4) || '';
-  const maskedAadhaar = adharNumber && adharNumber.length === 12
-    ? `XXXX-XXXX-${adharNumber.slice(-4)}`
-    : '';
+  const last4 = phoneNumber?.slice(-4) || '';
+  const maskedPhone = phoneNumber && phoneNumber.length === 10
+    ? `+91 XXXXXX${phoneNumber.slice(-4)}`
+    : phoneNumber;
 
   useEffect(() => {
     // Auto-send OTP on mount ONLY when not already sent (e.g. from ListingJob flow)
     // When navigated from Aadhar.js, OTP was already sent — skip to avoid double-send
-    if (adharNumber && !otpAlreadySent) {
-      if (!/^[0-9]{12}$/.test(adharNumber)) {
-        setOtpError('Invalid Aadhaar number. Please go back and enter a valid 12-digit Aadhaar number.');
+    if (phoneNumber && !otpAlreadySent) {
+      if (!/^[0-9]{10}$/.test(phoneNumber)) {
+        setOtpError('Invalid mobile number. Please go back and enter a valid 10-digit mobile number.');
         return;
       }
       const body = {
-        aadhar_number: adharNumber,
-        is_staff_add: 1,
+        phone_number: phoneNumber,
       };
       const userId = userData?.user_id || userData?.id;
       if (userId) {
         body.user_id = userId;
       }
       POST_FORM_DATA(
-        AADHAR_SAVE,
+        STAFF_SEND_MOBILE_OTP,
         body,
         () => {
           setResendTimer(30);
@@ -267,8 +273,7 @@ const job_compensation_type = route?.params?.job_compensation_type || 'monthly';
     setOtpError('');
 
     const body = {
-      aadhar_number: adharNumber,
-      is_staff_add: 1,
+      phone_number: phoneNumber,
     };
     const userId = userData?.user_id || userData?.id;
     if (userId) {
@@ -276,7 +281,7 @@ const job_compensation_type = route?.params?.job_compensation_type || 'monthly';
     }
 
     POST_FORM_DATA(
-      AADHAR_SAVE,
+      STAFF_SEND_MOBILE_OTP,
       body,
       success => {
         setResendTimer(30);
@@ -331,11 +336,10 @@ const job_compensation_type = route?.params?.job_compensation_type || 'monthly';
     if (userId) {
       data.append('user_id', String(userId));
     }
-    data.append('aadhar_number', String(adharNumber));
-    data.append('is_staff_add', '1');
+    data.append('phone_number', String(phoneNumber));
 
       POST_FORM_DATA(
-      AADHAR_VERFIY,
+      STAFF_VERIFY_MOBILE_OTP,
       data,
       success => {
         setLoading(false);
@@ -345,16 +349,15 @@ const job_compensation_type = route?.params?.job_compensation_type || 'monthly';
           return;
         }
         const verifiedUser = success?.data?.user || success?.user || success?.data || null;
-        const aadhaarDetails = success?.aadhaar_details || success?.data?.aadhaar_details || null;
-        // phone_number explicitly returned by backend (top-level) — inject into verifiedUser so buildSafeStaffPayload picks it up
         const verifiedUserWithPhone = verifiedUser
-          ? { ...verifiedUser, phone_number: verifiedUser?.phone_number || success?.phone_number || null }
-          : null;
-        const mergedUserData = buildSafeStaffPayload(userData, verifiedUserWithPhone, aadhaarDetails);
+          ? { ...verifiedUser, phone_number: verifiedUser?.phone_number || success?.phone_number || phoneNumber || null }
+          : { phone_number: phoneNumber };
+        const mergedUserData = buildSafeStaffPayload(userData, verifiedUserWithPhone, {});
 
         const goToNewStaff = () => {
           navigation.navigate('NewStaffFrom', {
-            adharNumber: adharNumber,
+            phoneNumber: phoneNumber,
+            adharNumber: adharNumber || '',
             userData: mergedUserData,
             job_id,
             job_compensation,
@@ -420,7 +423,7 @@ const job_compensation_type = route?.params?.job_compensation_type || 'monthly';
   return (
     <CommanView>
       <HeaderForUser
-        title={LocalizedStrings.AddStaff?.title || 'Aadhaar OTP Verification'}
+        title={'Mobile OTP Verification'}
         style_title={styles.headerTitle}
         containerStyle={styles.headerContainer}
         source_arrow={ImageConstant?.BackArrow}
@@ -431,11 +434,11 @@ const job_compensation_type = route?.params?.job_compensation_type || 'monthly';
       <View style={styles.centerContainer}>
         <View style={styles.card}>
           <Typography type={Font?.Poppins_SemiBold} style={styles.otpTitle}>
-            {LocalizedStrings.AddStaff?.Verify || 'Enter Staff Aadhaar OTP'}
+            {'Enter Staff Mobile OTP'}
           </Typography>
           <Typography type={Font?.Poppins_Regular} style={styles.otpDesc}>
-            {'An OTP has been sent to the mobile number linked with staff Aadhaar'}{' '}
-            {maskedAadhaar ? `${maskedAadhaar} (ending in ${last4})` : ''}
+            {'An OTP has been sent to the staff mobile number'}{' '}
+            {maskedPhone ? `${maskedPhone}` : ''}
           </Typography>
 
           <OtpInput

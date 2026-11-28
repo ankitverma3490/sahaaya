@@ -76,7 +76,9 @@ const NewStaffForm = ({ navigation, route }) => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState(existingPhoneNumber || '');
+  const [phoneNumber, setPhoneNumber] = useState(
+    cleanPhone(route?.params?.phoneNumber) || existingPhoneNumber || ''
+  );
   const [phoneNumberCountryCode, setPhoneNumberCountryCode] = useState(
     existingPhoneCountryCode.startsWith('+') ? existingPhoneCountryCode : `+${existingPhoneCountryCode}`
   );
@@ -807,14 +809,9 @@ const NewStaffForm = ({ navigation, route }) => {
       hasError = true;
     }
 
-    // Validate Aadhaar Number — strip spaces first
+    // Validate Aadhaar Number (optional) — strip spaces first
     const cleanAadhaar = (aadharNumber || '').replace(/\s+/g, '');
-    if (!cleanAadhaar) {
-      if (!data) {
-        newErrors.aadharNumber = 'Aadhaar Number is required.';
-        hasError = true;
-      }
-    } else if (!/^\d{12}$/.test(cleanAadhaar)) {
+    if (cleanAadhaar && !/^\d{12}$/.test(cleanAadhaar)) {
       newErrors.aadharNumber = 'Aadhaar Number must be 12 digits.';
       hasError = true;
     }
@@ -942,12 +939,7 @@ const NewStaffForm = ({ navigation, route }) => {
     if (phoneError) { newErrors.phoneNumber = phoneError; hasError = true; }
 
     const cleanAadhaar = (aadharNumber || '').replace(/\s+/g, '');
-    if (!cleanAadhaar) {
-      if (!data) {
-        newErrors.aadharNumber = 'Aadhaar Number is required.';
-        hasError = true;
-      }
-    } else if (!/^\d{12}$/.test(cleanAadhaar)) {
+    if (cleanAadhaar && !/^\d{12}$/.test(cleanAadhaar)) {
       newErrors.aadharNumber = 'Aadhaar Number must be 12 digits.';
       hasError = true;
     }
@@ -1084,8 +1076,11 @@ const NewStaffForm = ({ navigation, route }) => {
     const relationValue = relation?.value || relation || '';
     formData.append('relation', relationValue);
 
-    // Normalize Aadhaar (strip ALL whitespace) so backend exact/normalized match hits
-    formData.append('aadhar_number', (aadharNumber || '').replace(/\s+/g, ''));
+    // Normalize Aadhaar (strip ALL whitespace) — only append if provided
+    const cleanAadhaarSubmit = (aadharNumber || '').replace(/\s+/g, '');
+    if (cleanAadhaarSubmit) {
+      formData.append('aadhar_number', cleanAadhaarSubmit);
+    }
 
     // Work Details - all optional (staff can be a fresher)
 

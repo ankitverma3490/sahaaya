@@ -151,7 +151,8 @@ export default function ListingJob({ navigation, route }) {
       // MANDATORY OTP & WORK CONTRACT SETUP FOR ALL APPLICANT APPROVALS!
       // Navigates to StaffVerifection OTP screen -> sends OTP to staff's registered mobile number!
       navigation.navigate('StaffVerifection', {
-        adharNumber: item?.user?.aadhar_number || item?.user?.aadhaar_number || item?.user?.phone,
+        phoneNumber: item?.user?.phone_number || item?.user?.mobile_number || item?.user?.phone || '',
+        adharNumber: item?.user?.aadhar_number || item?.user?.aadhaar_number || '',
         userData: item?.user,
         pendingApproval: true,
         applicationId: jobID,
