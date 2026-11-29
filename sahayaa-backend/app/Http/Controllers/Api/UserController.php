@@ -3597,7 +3597,6 @@ public function verifyDigiLocker(Request $request)
             $g = strtolower(trim((string) $aadhaarData['gender']));
             $normalizedGender = str_starts_with($g, 'm') ? 'male' : (str_starts_with($g, 'f') ? 'female' : 'other');
             $user->gender = $normalizedGender;
-            $user->aadhar_gender = $normalizedGender;
             $aadhaarData['gender'] = $normalizedGender;
         }
 
@@ -3617,16 +3616,10 @@ public function verifyDigiLocker(Request $request)
             }
             if ($dobFormatted) {
                 $user->dob = $dobFormatted;
-                $user->aadhar_dob = $dobFormatted;
                 $aadhaarData['dob'] = $dobFormatted;
-            } else {
-                $user->aadhar_dob = $dobStr;
             }
         }
 
-        if (!empty($aadhaarData['address'])) {
-            $user->aadhar_address = $aadhaarData['address'];
-        }
         if (!empty($aadhaarData['aadhaar_number']) && empty($user->aadhar_number)) {
             $user->aadhar_number = $aadhaarData['aadhaar_number'];
         }
@@ -3650,7 +3643,9 @@ public function verifyDigiLocker(Request $request)
             }
         }
 
-        // Save Permanent Address from split_address
+        $user->save();
+
+        // Save Permanent Address into user_addresses table
         $splitAddress = $aadhaarData['split_address'] ?? null;
         if (is_array($splitAddress) && !empty($splitAddress)) {
             $streetParts = array_filter([
@@ -3670,7 +3665,7 @@ public function verifyDigiLocker(Request $request)
                 $existingPermanent = \App\Models\UserAddress::where('user_id', $user->id)
                     ->where('address_type', 'permanent')->first();
                 $updateAddrData = [
-                    'street' => $street ?: $areaLocality,
+                    'street' => $street ?: ($areaLocality ?: $city),
                     'area_locality' => $areaLocality,
                     'city' => $city,
                     'state' => $state,
@@ -3686,15 +3681,9 @@ public function verifyDigiLocker(Request $request)
                         'is_primary' => false,
                     ]));
                 }
-                if ($street) $user->permanent_street = $street;
-                if ($areaLocality) $user->permanent_area = $areaLocality;
-                if ($city) $user->permanent_city = $city;
-                if ($state) $user->permanent_state = $state;
-                if ($pincode) $user->permanent_pincode = $pincode;
             }
         }
 
-        $user->save();
         $user->load(['addresses', 'userWorkInfo', 'kycInformation']);
 
         return response()->json([
