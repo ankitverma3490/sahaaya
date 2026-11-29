@@ -622,16 +622,92 @@ class AadhaarVerificationService
                 'session_id' => $sessionId,
                 'status' => $response->status(),
                 'has_data' => !empty($data['data']),
+                'has_files' => !empty($data['data']['files']),
             ]);
 
             if ($response->successful() && !empty($data['data'])) {
                 $payload = $data['data'];
+
+                // Sandbox DigiLocker returns `files: [{ url: "https://...s3.../....xml" }]`
+                if (!empty($payload['files'][0]['url'])) {
+                    $xmlUrl = $payload['files'][0]['url'];
+                    $xmlResponse = Http::timeout(20)->get($xmlUrl);
+                    if ($xmlResponse->successful()) {
+                        $xmlBody = $xmlResponse->body();
+                        libxml_use_internal_errors(true);
+                        $xml = simplexml_load_string($xmlBody);
+                        if ($xml !== false) {
+                            $uidNodes = $xml->xpath('//UidData');
+                            $uidData = $uidNodes[0] ?? null;
+                            if ($uidData) {
+                                $poi = $uidData->Poi ? $uidData->Poi->attributes() : null;
+                                $poa = $uidData->Poa ? $uidData->Poa->attributes() : null;
+                                $pht = $uidData->Pht ? trim((string) $uidData->Pht) : null;
+                                $uidAttr = $uidData->attributes();
+
+                                $splitAddress = $poa ? [
+                                    'house'    => (string) ($poa['house'] ?? ''),
+                                    'street'   => (string) ($poa['street'] ?? ''),
+                                    'landmark' => (string) ($poa['lm'] ?? ''),
+                                    'locality' => (string) ($poa['loc'] ?? ''),
+                                    'vtc'      => (string) ($poa['vtc'] ?? ''),
+                                    'subdist'  => (string) ($poa['subdist'] ?? ''),
+                                    'dist'     => (string) ($poa['dist'] ?? ''),
+                                    'state'    => (string) ($poa['state'] ?? ''),
+                                    'country'  => (string) ($poa['country'] ?? ''),
+                                    'pincode'  => (string) ($poa['pc'] ?? ''),
+                                    'po'       => (string) ($poa['po'] ?? ''),
+                                    'care_of'  => (string) ($poa['co'] ?? ''),
+                                ] : [];
+
+                                $address = implode(', ', array_filter([
+                                    $splitAddress['house'] ?? '',
+                                    $splitAddress['street'] ?? '',
+                                    $splitAddress['landmark'] ?? '',
+                                    $splitAddress['locality'] ?? '',
+                                    $splitAddress['vtc'] ?? '',
+                                    $splitAddress['subdist'] ?? '',
+                                    $splitAddress['dist'] ?? '',
+                                    $splitAddress['state'] ?? '',
+                                    $splitAddress['country'] ?? '',
+                                    $splitAddress['pincode'] ?? '',
+                                ]));
+
+                                $rawGender = $poi ? strtolower(trim((string) ($poi['gender'] ?? ''))) : '';
+                                $gender = match ($rawGender) {
+                                    'm', 'male' => 'male',
+                                    'f', 'female' => 'female',
+                                    default => $poi ? (string) ($poi['gender'] ?? '') : null,
+                                };
+
+                                return [
+                                    'success' => true,
+                                    'message' => 'Aadhaar verified successfully via DigiLocker',
+                                    'aadhaar_data' => [
+                                        'name'           => $poi ? trim((string) ($poi['name'] ?? '')) : null,
+                                        'dob'            => $poi ? trim((string) ($poi['dob'] ?? '')) : null,
+                                        'gender'         => $gender ?: null,
+                                        'address'        => $address,
+                                        'split_address'  => $splitAddress,
+                                        'photo'          => $pht ?: null,
+                                        'aadhaar_number' => $uidAttr ? trim((string) ($uidAttr['uid'] ?? '')) : null,
+                                        'mobile_number'  => $poi ? trim((string) ($poi['phone'] ?? '')) : null,
+                                    ],
+                                    'raw_data' => ['data' => ['split_address' => $splitAddress]],
+                                ];
+                            }
+                        }
+                    }
+                }
+
                 if (isset($payload['aadhaar']) && is_array($payload['aadhaar'])) {
                     $payload = $payload['aadhaar'];
                 }
 
                 $address = '';
+                $splitAddress = [];
                 if (!empty($payload['address']) && is_array($payload['address'])) {
+                    $splitAddress = $payload['address'];
                     $addrParts = array_filter([
                         $payload['address']['house'] ?? null,
                         $payload['address']['street'] ?? null,
@@ -660,13 +736,14 @@ class AadhaarVerificationService
                     'success' => true,
                     'message' => 'Aadhaar verified successfully via DigiLocker',
                     'aadhaar_data' => [
-                        'name' => $payload['name'] ?? $payload['full_name'] ?? null,
-                        'dob' => $payload['dob'] ?? null,
-                        'gender' => $gender,
-                        'address' => $address,
-                        'photo' => $payload['profile_image'] ?? $payload['photo'] ?? null,
+                        'name'           => $payload['name'] ?? $payload['full_name'] ?? null,
+                        'dob'            => $payload['dob'] ?? null,
+                        'gender'         => $gender,
+                        'address'        => $address,
+                        'split_address'  => $splitAddress,
+                        'photo'          => $payload['profile_image'] ?? $payload['photo'] ?? null,
                         'aadhaar_number' => $payload['masked_aadhaar_number'] ?? $payload['uid'] ?? $payload['aadhaar_number'] ?? null,
-                        'mobile_number' => $payload['mobile_number'] ?? null,
+                        'mobile_number'  => $payload['mobile_number'] ?? null,
                     ],
                     'raw_data' => $data,
                 ];

@@ -3576,24 +3576,131 @@ public function verifyDigiLocker(Request $request)
         }
 
         $aadhaarData = $docRes['aadhaar_data'] ?? [];
-        $updatePayload = [
-            'aadhar__verify' => 1,
-            'aadhar__verify_at' => now(),
-            'aadhar_reference_id' => null,
-            'aadhar_name' => $aadhaarData['name'] ?? $user->aadhar_name,
-            'aadhar_dob' => $aadhaarData['dob'] ?? $user->aadhar_dob,
-            'aadhar_gender' => $aadhaarData['gender'] ?? $user->aadhar_gender,
-            'aadhar_address' => $aadhaarData['address'] ?? $user->aadhar_address,
-        ];
-        if (!empty($aadhaarData['aadhaar_number'])) {
-            $updatePayload['aadhar_number'] = $aadhaarData['aadhaar_number'];
+        $user->aadhar__verify = 1;
+        $user->aadhar__verify_at = now();
+        $user->aadhar_reference_id = null;
+
+        if (!empty($aadhaarData['name'])) {
+            $user->aadhar_name = $aadhaarData['name'];
+            $user->name = $aadhaarData['name'];
+            if (empty($user->first_name)) {
+                $parts = explode(' ', trim($aadhaarData['name']));
+                $user->first_name = $parts[0];
+                if (count($parts) > 1 && empty($user->last_name)) {
+                    array_shift($parts);
+                    $user->last_name = implode(' ', $parts);
+                }
+            }
         }
-        $user->update($updatePayload);
+
+        if (!empty($aadhaarData['gender'])) {
+            $g = strtolower(trim((string) $aadhaarData['gender']));
+            $normalizedGender = str_starts_with($g, 'm') ? 'male' : (str_starts_with($g, 'f') ? 'female' : 'other');
+            $user->gender = $normalizedGender;
+            $user->aadhar_gender = $normalizedGender;
+            $aadhaarData['gender'] = $normalizedGender;
+        }
+
+        if (!empty($aadhaarData['dob'])) {
+            $dobStr = trim((string) $aadhaarData['dob']);
+            $dobFormatted = null;
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dobStr)) {
+                $dobFormatted = $dobStr;
+            } elseif (preg_match('/^\d{2}-\d{2}-\d{4}$/', $dobStr)) {
+                $d = \DateTime::createFromFormat('d-m-Y', $dobStr);
+                if ($d) $dobFormatted = $d->format('Y-m-d');
+            } elseif (preg_match('/^\d{2}\/\d{2}\/\d{4}$/', $dobStr)) {
+                $d = \DateTime::createFromFormat('d/m/Y', $dobStr);
+                if ($d) $dobFormatted = $d->format('Y-m-d');
+            } elseif (preg_match('/^\d{4}$/', $dobStr)) {
+                $dobFormatted = $dobStr . '-01-01';
+            }
+            if ($dobFormatted) {
+                $user->dob = $dobFormatted;
+                $user->aadhar_dob = $dobFormatted;
+                $aadhaarData['dob'] = $dobFormatted;
+            } else {
+                $user->aadhar_dob = $dobStr;
+            }
+        }
+
+        if (!empty($aadhaarData['address'])) {
+            $user->aadhar_address = $aadhaarData['address'];
+        }
+        if (!empty($aadhaarData['aadhaar_number']) && empty($user->aadhar_number)) {
+            $user->aadhar_number = $aadhaarData['aadhaar_number'];
+        }
+
+        // Save Aadhaar photo as profile image if user has no image
+        if (empty($user->image) && !empty($aadhaarData['photo'])) {
+            try {
+                $imageData = $aadhaarData['photo'];
+                if (strpos($imageData, 'data:image') === false) {
+                    $imageData = 'data:image/jpeg;base64,' . $imageData;
+                }
+                $upload = \CloudinaryLabs\CloudinaryLaravel\Facades\Cloudinary::upload($imageData, [
+                    'folder' => 'uploads/user_profile_images',
+                    'resource_type' => 'auto',
+                ]);
+                if ($upload) {
+                    $user->image = $upload->getSecurePath();
+                }
+            } catch (\Exception $e) {
+                \Log::warning('DigiLocker photo Cloudinary upload failed: ' . $e->getMessage());
+            }
+        }
+
+        // Save Permanent Address from split_address
+        $splitAddress = $aadhaarData['split_address'] ?? null;
+        if (is_array($splitAddress) && !empty($splitAddress)) {
+            $streetParts = array_filter([
+                $splitAddress['house'] ?? null,
+                $splitAddress['street'] ?? null,
+                $splitAddress['landmark'] ?? null,
+                $splitAddress['po'] ?? null,
+                $splitAddress['care_of'] ?? null,
+            ]);
+            $street = implode(', ', $streetParts);
+            $areaLocality = $splitAddress['locality'] ?? $splitAddress['subdist'] ?? $splitAddress['po'] ?? null;
+            $city = $splitAddress['dist'] ?? $splitAddress['vtc'] ?? $splitAddress['subdist'] ?? null;
+            $state = $splitAddress['state'] ?? null;
+            $pincode = $splitAddress['pincode'] ?? $splitAddress['pc'] ?? null;
+
+            if ($street || $areaLocality || $city || $state || $pincode) {
+                $existingPermanent = \App\Models\UserAddress::where('user_id', $user->id)
+                    ->where('address_type', 'permanent')->first();
+                $updateAddrData = [
+                    'street' => $street ?: $areaLocality,
+                    'area_locality' => $areaLocality,
+                    'city' => $city,
+                    'state' => $state,
+                    'pincode' => $pincode,
+                    'address_type' => 'permanent',
+                ];
+                if ($existingPermanent) {
+                    $existingPermanent->update($updateAddrData);
+                } else {
+                    \App\Models\UserAddress::create(array_merge($updateAddrData, [
+                        'user_id' => $user->id,
+                        'name' => 'Permanent Address',
+                        'is_primary' => false,
+                    ]));
+                }
+                if ($street) $user->permanent_street = $street;
+                if ($areaLocality) $user->permanent_area = $areaLocality;
+                if ($city) $user->permanent_city = $city;
+                if ($state) $user->permanent_state = $state;
+                if ($pincode) $user->permanent_pincode = $pincode;
+            }
+        }
+
+        $user->save();
+        $user->load(['addresses', 'userWorkInfo', 'kycInformation']);
 
         return response()->json([
             'status' => true,
             'message' => 'Aadhaar verified successfully via DigiLocker',
-            'user' => $user->fresh(),
+            'user' => $user,
             'aadhaar_details' => $aadhaarData,
         ], 200);
     } catch (\Exception $e) {
