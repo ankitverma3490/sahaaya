@@ -5319,40 +5319,8 @@ public function addStaff(Request $request)
     $logAction = 'STAFF_ADD';
     
     try {
-        // Enforce Staff Limit for House Owners
-        if ($authUser && $authUser->user_role_id == 3) {
-            $activeSub = \App\Models\SubscriptionUser::where('user_id', $authUser->id)
-                ->where('status', 'active')
-                ->where('end_date', '>', now())
-                ->latest()
-                ->first();
-                
-            $staffLimit = $activeSub ? $activeSub->staff_user_limit : 2; // Default 2 if no active plan just in case
-            $extraStaff = $activeSub ? ($activeSub->extra_staff ?? 0) : 0;
-            $allowedLimit = $staffLimit + $extraStaff;
-            
-            // Get current active staff added by this house owner
-            $currentStaffCount = \App\Models\User::where('user_role_id', 2)
-                ->where('is_deleted', 0)
-                ->where('added_by', $authUser->id)
-                ->count();
-                
-            if ($currentStaffCount >= $allowedLimit) {
-                $plan = $activeSub ? \App\Models\Subscription::find($activeSub->subscription_id) : null;
-                $extraStaffPrice = $plan ? ($plan->extra_staff_price ?? 500) : 500;
-
-                DB::rollBack();
-                return response()->json([
-                    'status' => false,
-                    'error_code' => 'LIMIT_EXCEEDED',
-                    'message' => 'Staff limit reached. Please upgrade your plan or buy more limits to add more staff.',
-                    'limit_reached' => true,
-                    'current_staff_count' => $currentStaffCount,
-                    'staff_limit' => $allowedLimit,
-                    'extra_staff_price' => $extraStaffPrice
-                ], 403);
-            }
-        }
+        // Staff addition is allowed on all plans (Free plan supports Attendance & Salary management).
+        // Staff search limits (e.g. Basic 3 searches, Extra ₹500) are enforced in getAvailableStaffDetails.
 
         if ($request->has('dob') && !empty($request->dob)) {
             $request->merge(['dob' => $this->parseDateToYmd($request->dob)]);
@@ -6789,8 +6757,76 @@ private function updateExistingStaff(User $existingUser, Request $request)
             }
 
             $contactViewLocked = false;
-            if (!$isHiredOrAdded && !$hasPaidContactAccess) {
-                $contactViewLocked = true;
+            $lockReason = null;
+            $extraStaffPrice = 0;
+            $remainingSearches = 0;
+            $isUnlimited = false;
+
+            if (!$isHiredOrAdded) {
+                if (!$user) {
+                    $contactViewLocked = true;
+                    $lockReason = 'FREE_PLAN';
+                } else {
+                    $alreadyUnlocked = \DB::table('staff_search_unlocks')
+                        ->where('owner_id', $user->id)
+                        ->where('staff_id', $id)
+                        ->exists();
+
+                    $paidSub = $activeSubscriptions->first(
+                        fn ($subscription) => $subscription->hasActivePaidAccess()
+                    );
+
+                    if ($alreadyUnlocked) {
+                        $contactViewLocked = false;
+                        if ($paidSub) {
+                            $plan = $paidSub->subscription;
+                            $baseLimit = (int) ($paidSub->staff_user_limit ?: ($plan->staff_limit ?? 0));
+                            $totalAllowed = $baseLimit + (int) ($paidSub->extra_staff ?? 0);
+                            $isUnlimited = $baseLimit >= 9999;
+                            if (!$isUnlimited) {
+                                $usedCount = \DB::table('staff_search_unlocks')
+                                    ->where('owner_id', $user->id)
+                                    ->where('subscription_user_id', $paidSub->id)
+                                    ->count();
+                                $remainingSearches = max(0, $totalAllowed - $usedCount);
+                            }
+                        }
+                    } elseif (!$paidSub) {
+                        $contactViewLocked = true;
+                        $lockReason = 'FREE_PLAN';
+                    } else {
+                        $plan = $paidSub->subscription;
+                        $baseLimit = (int) ($paidSub->staff_user_limit ?: ($plan->staff_limit ?? 0));
+                        $extraLimit = (int) ($paidSub->extra_staff ?? 0);
+                        $totalAllowed = $baseLimit + $extraLimit;
+                        $extraStaffPrice = (float) ($plan->extra_staff_price ?? 0);
+                        $isUnlimited = $baseLimit >= 9999;
+
+                        $usedCount = \DB::table('staff_search_unlocks')
+                            ->where('owner_id', $user->id)
+                            ->where('subscription_user_id', $paidSub->id)
+                            ->count();
+
+                        if ($isUnlimited || $usedCount < $totalAllowed) {
+                            \DB::table('staff_search_unlocks')->insertOrIgnore([
+                                'owner_id' => $user->id,
+                                'staff_id' => $id,
+                                'subscription_user_id' => $paidSub->id,
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ]);
+                            $contactViewLocked = false;
+                            $remainingSearches = $isUnlimited ? 9999 : max(0, $totalAllowed - ($usedCount + 1));
+                        } else {
+                            $contactViewLocked = true;
+                            $lockReason = $extraStaffPrice > 0 ? 'SEARCH_LIMIT_REACHED' : 'UPGRADE_REQUIRED';
+                            $remainingSearches = 0;
+                        }
+                    }
+                }
+            }
+
+            if ($contactViewLocked) {
                 if ($staff->phone_number) {
                     $len = strlen($staff->phone_number);
                     if ($len > 4) {
@@ -6807,6 +6843,10 @@ private function updateExistingStaff(User $existingUser, Request $request)
                 'success' => true,
                 'message' => 'Available staff details retrieved successfully',
                 'contact_view_locked' => $contactViewLocked,
+                'lock_reason' => $lockReason,
+                'extra_staff_price' => $extraStaffPrice,
+                'remaining_searches' => $remainingSearches,
+                'is_unlimited' => $isUnlimited,
                 'data' => $staff
             ])->withHeaders([
                 'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',

@@ -29,7 +29,17 @@ import DropdownComponent from '../../../Component/DropdownComponent';
 import Input from '../../../Component/Input';
 import UploadBox from '../../../Component/UploadBox';
 import { POST_FORM_DATA, POST_WITH_TOKEN, GET_WITH_TOKEN, API } from '../../../Backend/Backend';
-import { ReviewStore, StaffAvailableDetail, TerminateStaff, UpdateStaff, ReactivateStaff } from '../../../Backend/api_routes';
+import {
+  ReviewStore,
+  StaffAvailableDetail,
+  TerminateStaff,
+  UpdateStaff,
+  ReactivateStaff,
+  SUBSCRIPTION_CREATE_EXTRA_STAFF_ORDER,
+  SUBSCRIPTION_VERIFY_EXTRA_STAFF_PAYMENT,
+} from '../../../Backend/api_routes';
+import { initiatePayment } from '../../../Backend/razorpay';
+import { useSelector } from 'react-redux';
 import Date_Picker from '../../../Component/Date_Picker';
 import moment from 'moment';
 import { launchImageLibrary } from 'react-native-image-picker';
@@ -189,11 +199,153 @@ const HouseHoldStaffProfile = ({ navigation, route }) => {
   const [isBlacklist, setIsBlacklist] = useState(false);
   const [contactViewLocked, setContactViewLocked] = useState(isReadOnlyPreview);
   const [contactViewLoading, setContactViewLoading] = useState(isReadOnlyPreview);
+  const [lockReason, setLockReason] = useState(null);
+  const [extraStaffPrice, setExtraStaffPrice] = useState(0);
+  const authUser = useSelector(state => state?.userDetails);
+
+  const fetchAvailableStaffDetails = () => {
+    const targetId = paramData?.id || paramData?.user_id || paramData?.staff_id;
+    if (!targetId) return;
+    if (isReadOnlyPreview) {
+      setContactViewLocked(true);
+      setContactViewLoading(true);
+    }
+    GET_WITH_TOKEN(
+      `${StaffAvailableDetail}/${targetId}?refresh=${Date.now()}`,
+      success => {
+        console.log('StaffAvailableDetail response:', JSON.stringify(success));
+        setContactViewLocked(!!success?.contact_view_locked);
+        setLockReason(success?.lock_reason || null);
+        setExtraStaffPrice(Number(success?.extra_staff_price || 0));
+        setContactViewLoading(false);
+        const raw = success?.data !== undefined ? success?.data : success;
+        const fetched = (raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data))
+          ? raw.data
+          : (raw?.staff && typeof raw.staff === 'object')
+            ? raw.staff
+            : (raw?.user && typeof raw.user === 'object')
+              ? raw.user
+              : raw;
+        if (fetched && typeof fetched === 'object') {
+          setData(prev => ({ ...prev, ...fetched }));
+        }
+      },
+      () => {
+        setContactViewLocked(isReadOnlyPreview);
+        setContactViewLoading(false);
+      },
+      () => {
+        setContactViewLocked(isReadOnlyPreview);
+        setContactViewLoading(false);
+      },
+      {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+    );
+  };
+
+  const handleBuyExtraStaffSearch = () => {
+    const price = extraStaffPrice || 500;
+    setContactViewLoading(true);
+    POST_WITH_TOKEN(
+      SUBSCRIPTION_CREATE_EXTRA_STAFF_ORDER,
+      { amount: price },
+      async success => {
+        if ((success?.success || success?.status) && success?.free) {
+          SimpleToast.show('Extra staff search unlocked!', SimpleToast.SHORT);
+          fetchAvailableStaffDetails();
+          return;
+        }
+        if ((!success?.success && !success?.status) || !success?.order_id) {
+          setContactViewLoading(false);
+          SimpleToast.show(success?.message || 'Failed to create payment order', SimpleToast.SHORT);
+          return;
+        }
+        try {
+          const result = await initiatePayment({
+            amount: success.amount || price * 100,
+            currency: success.currency || 'INR',
+            orderId: success.order_id,
+            key: success.razorpay_key || 'rzp_test_Rcx3E3rF2dNmEc',
+            description: 'Extra Staff Search Unlock',
+            prefill: {
+              name: authUser?.first_name ? `${authUser.first_name} ${authUser.last_name || ''}` : authUser?.name || '',
+              email: String(authUser?.email || '').replace(/_deleted_\d+$/, ''),
+              contact: authUser?.phone_number || authUser?.phone || authUser?.mobile || '',
+            },
+          });
+          if (result.success) {
+            POST_WITH_TOKEN(
+              SUBSCRIPTION_VERIFY_EXTRA_STAFF_PAYMENT,
+              {
+                razorpay_order_id: result.razorpay_order_id,
+                razorpay_payment_id: result.razorpay_payment_id,
+                razorpay_signature: result.razorpay_signature,
+              },
+              verifySuccess => {
+                if (verifySuccess?.status || verifySuccess?.success) {
+                  SimpleToast.show('Extra staff search unlocked!', SimpleToast.SHORT);
+                  fetchAvailableStaffDetails();
+                } else {
+                  setContactViewLoading(false);
+                  SimpleToast.show(verifySuccess?.message || 'Payment verification failed', SimpleToast.SHORT);
+                }
+              },
+              err => {
+                setContactViewLoading(false);
+                SimpleToast.show(err?.message || 'Payment verification failed', SimpleToast.SHORT);
+              },
+              () => {
+                setContactViewLoading(false);
+                SimpleToast.show('Network error verifying payment', SimpleToast.SHORT);
+              },
+            );
+          } else {
+            setContactViewLoading(false);
+            SimpleToast.show(result.code === 0 || result.code === 2 ? 'Payment cancelled' : (result.description || 'Payment failed'), SimpleToast.SHORT);
+          }
+        } catch (e) {
+          setContactViewLoading(false);
+          SimpleToast.show('Payment cancelled or failed', SimpleToast.SHORT);
+        }
+      },
+      error => {
+        setContactViewLoading(false);
+        SimpleToast.show(error?.message || 'Failed to create order', SimpleToast.SHORT);
+      },
+      () => {
+        setContactViewLoading(false);
+        SimpleToast.show('Network error creating order', SimpleToast.SHORT);
+      },
+    );
+  };
 
   const showUpgradeAlert = () => {
+    if (lockReason === 'SEARCH_LIMIT_REACHED' && extraStaffPrice > 0) {
+      const gstTotal = Math.round(extraStaffPrice * 1.18 * 100) / 100;
+      Alert.alert(
+        'Staff Search Limit Reached',
+        `You have used all included staff searches in your plan.\n\nPay ₹${extraStaffPrice} (+GST, Total ₹${gstTotal}) to unlock 1 extra staff search, or upgrade to Premium for unlimited searches.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Upgrade to Premium',
+            onPress: () => navigation.navigate('HouseholdManager'),
+          },
+          {
+            text: `Pay ₹${extraStaffPrice}`,
+            onPress: handleBuyExtraStaffSearch,
+          },
+        ],
+        { cancelable: true }
+      );
+      return;
+    }
+
     Alert.alert(
-      'Upgrade to Premium Plan',
-      'Upgrade your plan to unlock unlimited profile views and direct staff contact.',
+      'Upgrade Your Plan',
+      'Free plan only supports Staff Attendance & Salary management. Upgrade to Basic or Premium to search and unlock staff contacts.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -208,42 +360,7 @@ const HouseHoldStaffProfile = ({ navigation, route }) => {
   useEffect(() => {
     const targetId = paramData?.id || paramData?.user_id || paramData?.staff_id;
     if (isFocused && targetId) {
-      if (isReadOnlyPreview) {
-        setContactViewLocked(true);
-        setContactViewLoading(true);
-      }
-      GET_WITH_TOKEN(
-        `${StaffAvailableDetail}/${targetId}?refresh=${Date.now()}`,
-        success => {
-          console.log('StaffAvailableDetail response:', JSON.stringify(success));
-          setContactViewLocked(!!success?.contact_view_locked);
-          setContactViewLoading(false);
-          // Handle nested response structures: data.data, data.staff, data.user, or data directly
-          const raw = success?.data !== undefined ? success?.data : success;
-          const fetched = (raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data))
-            ? raw.data
-            : (raw?.staff && typeof raw.staff === 'object')
-              ? raw.staff
-              : (raw?.user && typeof raw.user === 'object')
-                ? raw.user
-                : raw;
-          if (fetched && typeof fetched === 'object') {
-            setData(prev => ({ ...prev, ...fetched }));
-          }
-        },
-        () => {
-          setContactViewLocked(isReadOnlyPreview);
-          setContactViewLoading(false);
-        },
-        () => {
-          setContactViewLocked(isReadOnlyPreview);
-          setContactViewLoading(false);
-        },
-        {
-          'Cache-Control': 'no-cache',
-          Pragma: 'no-cache',
-        },
-      );
+      fetchAvailableStaffDetails();
     }
     
     if (route?.params?.autoOpenTerminate) {

@@ -225,15 +225,17 @@ const Membership = () => {
                       <span className="plan-stat-value">{Number(p.job_limit)} Jobs</span>
                     </div>
                     <div className="plan-stat-item">
-                      <span className="plan-stat-label">Staff Limit</span>
-                      <span className="plan-stat-value">{Number(p.staff_limit)} Staff</span>
+                      <span className="plan-stat-label">Staff Search Limit</span>
+                      <span className="plan-stat-value">
+                        {Number(p.staff_limit) >= 9999 ? "Unlimited" : `${Number(p.staff_limit)} Searches`}
+                      </span>
                     </div>
                     <div className="plan-stat-item">
                       <span className="plan-stat-label">Extra Job Price</span>
                       <span className="plan-stat-value">&#8377;{Number(p.extra_job_price || 0)}</span>
                     </div>
                     <div className="plan-stat-item">
-                      <span className="plan-stat-label">Extra Staff Price</span>
+                      <span className="plan-stat-label">Extra Staff Search</span>
                       <span className="plan-stat-value">&#8377;{Number(p.extra_staff_price || 0)}</span>
                     </div>
                   </>
@@ -362,10 +364,10 @@ const Membership = () => {
                         />
                       </div>
                       <div className="col-md-6">
-                        <label className="premium-form-label">Staff Addition Limit</label>
+                        <label className="premium-form-label">Staff Search Limit (10000 = Unlimited)</label>
                         <input
                           className="form-control premium-input"
-                          placeholder="Number of staff allowed"
+                          placeholder="e.g. 0, 3, or 10000 for Unlimited"
                           type="number"
                           value={formData.staff_limit}
                           onChange={(e) =>
@@ -389,10 +391,10 @@ const Membership = () => {
                         />
                       </div>
                       <div className="col-md-6">
-                        <label className="premium-form-label">Extra Staff Price (₹)</label>
+                        <label className="premium-form-label">Extra Staff Search Price (₹)</label>
                         <input
                           className="form-control premium-input"
-                          placeholder="Price to add extra staff"
+                          placeholder="e.g. 500 per extra search"
                           type="number"
                           value={formData.extra_staff_price}
                           onChange={(e) =>
