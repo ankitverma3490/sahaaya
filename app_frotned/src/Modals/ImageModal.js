@@ -83,7 +83,7 @@ const ImageModal = ({
   };
 
   const OpenGallery = async () => {
-    await handlePermission(getPhotoPermission(), () => {
+    const launchPicker = () => {
       launchImageLibrary(
         {
           mediaType: 'photo',
@@ -99,7 +99,15 @@ const ImageModal = ({
           }
         },
       );
-    });
+    };
+
+    // Android 13+ uses the System Photo Picker (no READ_MEDIA_IMAGES permission needed)
+    if (Platform.OS === 'android' && Number(OsVer) >= 13) {
+      launchPicker();
+      return;
+    }
+
+    await handlePermission(getPhotoPermission(), launchPicker);
   };
 
   const OpenDrive = async () => {
