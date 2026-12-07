@@ -9,15 +9,26 @@ class WhatsAppService
 {
     protected $d360ApiKey;
     protected $apiUrl = 'https://waba-v2.360dialog.io/messages';
+    protected $telebuApiKey;
+    protected $telebuBotKey;
+    protected $telebuCustomerId;
 
     public function __construct()
     {
         $this->d360ApiKey = config('whatsapp.d360_api_key', env('D360_API_KEY', ''));
+        $this->telebuApiKey = config('whatsapp.telebu_api_key', env('TELEBU_API_KEY', ''));
+        $this->telebuBotKey = config('whatsapp.telebu_bot_key', env('TELEBU_BOT_KEY', ''));
+        $this->telebuCustomerId = config('whatsapp.telebu_customer_id', env('TELEBU_CUSTOMER_ID', ''));
+    }
+
+    public function isTelebuConfigured()
+    {
+        return !empty($this->telebuApiKey) && !empty($this->telebuBotKey) && !empty($this->telebuCustomerId);
     }
 
     public function isConfigured()
     {
-        return !empty($this->d360ApiKey);
+        return $this->isTelebuConfigured() || !empty($this->d360ApiKey);
     }
 
     /**
@@ -237,11 +248,52 @@ class WhatsAppService
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // CORE API REQUEST -360dialog
+    // CORE API REQUEST - Telebu (Primary) / 360dialog (Fallback)
     // ═══════════════════════════════════════════════════════════════
 
     protected function sendRequest($payload, $phone)
     {
+        if ($this->isTelebuConfigured()) {
+            $telebuUrl = "https://apisocial.telebu.com/whatsapp-api/v1.0/customer/{$this->telebuCustomerId}/bot/{$this->telebuBotKey}/template";
+            $telebuPayload = [
+                'payload' => $payload['template'] ?? $payload,
+                'phoneNumber' => $phone,
+            ];
+
+            $ch = curl_init();
+            curl_setopt_array($ch, [
+                CURLOPT_URL => $telebuUrl,
+                CURLOPT_POST => true,
+                CURLOPT_HTTPHEADER => [
+                    'Authorization: Basic ' . $this->telebuApiKey,
+                    'Content-Type: application/json',
+                ],
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_POSTFIELDS => json_encode($telebuPayload),
+                CURLOPT_TIMEOUT => 30,
+            ]);
+
+            $response = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $error = curl_error($ch);
+            curl_close($ch);
+
+            if ($error) {
+                Log::error("WhatsApp Telebu cURL error: $error");
+                return false;
+            }
+
+            $result = json_decode($response, true);
+            if ($httpCode >= 200 && $httpCode < 300 && (isset($result['responseObject']['message_id']) || ($result['status']['code'] ?? null) == 1000)) {
+                Log::info("WhatsApp sent to $phone via Telebu. Message ID: " . ($result['responseObject']['message_id'] ?? 'ok'));
+                return true;
+            }
+
+            Log::error("WhatsApp Telebu HTTP $httpCode: " . json_encode($result));
+            return false;
+        }
+
         $ch = curl_init();
         curl_setopt_array($ch, [
             CURLOPT_URL => $this->apiUrl,
